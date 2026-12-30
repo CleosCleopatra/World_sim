@@ -1,16 +1,17 @@
-from Listing import Listing
-from Selling_platform import Selling_platform
-N_TIMESTEPS = 100
+from country1.Listing import Listing
+from country1.Selling_platform import Selling_platform
+N_TIMESTEPS = 12 * 6
 import random
 import numpy as np
 
-N_OF_COUNTRIES = 30 #156
+N_OF_COUNTRIES = 156
+RANDOM_SEED = 1   # Same number = same world every run. Change it to get another world, None = new every time
 
 import pandas as pd
 
 
 from dataclasses import dataclass
-from Country import Country
+from country1.Country import Country
 
 
 class World:
@@ -33,11 +34,14 @@ class World:
         Runs each step
         """
 
-        for country in self.countries:
+        order = random.sample(self.countries, k = len(self.countries))
+        print(f"Order is {order}, while countries are {self.countries}")
+        for country in order:
             country.step(self.selling_platform, self.month)
         self.month += 1
 
 #Creating an instance of the model
+random.seed(RANDOM_SEED)
 world = World(N_OF_COUNTRIES)
 for t in range(N_TIMESTEPS):
     world.step()

@@ -1,6 +1,10 @@
 import random 
 import numpy as np
 import pandas as pd
+import math
+
+PRODUCTION_LEVEL = 1
+LUCK = 0.3
 INCOME_GROUPS = { #From interval, to interval, farm type (1 bad, 2 good, 0 none), factories type)
     "Low income": [0, 1175],
     "Lower-middle income": [1176, 4635],
@@ -31,7 +35,7 @@ PRODUCTS = {
     "High income":        [211, 537, 641, 72, 346, 199, 233, 243, 256,   438, 546, 302, 209 + 316, 213],
 
     # Amounts per worker per year
-    "Per worker per year, hand (amount)": [N, N, 2000, 4000, 5000, N, N, 1000, 2000,   200, 600, N, 500, 400],
+    "Per worker per year, hand (amount)": [N, N, 2000, 4000, 2000, N, N, 1000, 2000,   200, 600, 500, 500, 400],
 
     # Dollars to build one site
     "Cost to build basic farm (cost)":       [N] * 9 + [1000, 2000, 3000, 2000, 2000],
@@ -55,42 +59,88 @@ PRODUCTS = {
 #load data into a DataFrame object:
 PRODUCTS = pd.DataFrame(PRODUCTS)
 
+# Weights for randomly choosing what a country starts with. Rough estimates, not measured data.
+# They are shares (%) of the VALUE a country produces, not of its number of buildings:
+# one advanced factory makes as much as millions of basic farms.
+
+FOOD = [9, 10, 11, 12, 13] 
+
+# What is produced. Same product order as in PRODUCTS, each row adds up to 100
+START_PRODUCT_WEIGHTS = {
+    "Low income":          [0, 0, 4, 8, 1, 0, 0, 1, 0,       32, 16, 9, 25, 4],
+    "Lower-middle income": [2, 2, 10, 3, 7, 1, 3, 2, 2,      23, 12, 12, 17, 4],
+    "Upper-middle income": [5, 6, 11, 3, 5, 7, 7, 2, 4,      12, 17, 6, 12, 3],
+    "High income":         [10, 9, 13, 2, 6, 1, 2, 4, 4,     9, 15, 7, 13, 5],
+}
+
+# Where food is produced: [basic farm, advanced farm, basic factory, advanced factory]
+START_FOOD_SITE_WEIGHTS = {
+    "Low income":          [70, 5, 22, 3],
+    "Lower-middle income": [45, 15, 30, 10],
+    "Upper-middle income": [15, 35, 25, 25],
+    "High income":         [2, 48, 10, 40],
+}
+
+# Where everything else is produced (no farms): [basic farm, advanced farm, basic factory, advanced factory]
+START_OTHER_SITE_WEIGHTS = {
+    "Low income":          [0, 0, 95, 5],
+    "Lower-middle income": [0, 0, 60, 40],
+    "Upper-middle income": [0, 0, 30, 70],
+    "High income":         [0, 0, 10, 90],
+}
+
 
 class Country:
     def __init__(self, country_ind):
         """
         Initalisation
         """
-        self.population = random.randrange(1, 1500) #How many millions in pop the country has
-        self.income_per_person = random.randrange(1, 20000)
+        self.population = min(max(random.lognormvariate(math.log(10), 1.5), 1), 1400)
+        self.income_per_person = min(max(random.lognormvariate(math.log(8500), 1.2), 300), 100_000)
         self.income_year_before = self.income_per_person * self.population * 1000000
         self.savings = self.income_year_before * 5
 
         for key in INCOME_GROUPS:
             interval = INCOME_GROUPS[key]
-            if self.income_per_person >= interval[0] and self.income_per_person <= interval[1]:
+            if self.income_per_person <= interval[1]:
                 self.income_group = key
-                continue
+                break
         
         ##TO DO: CHANGE THIS SO ITS DIFFERENT DEPENDING ON HOW RICH YOU ARE##
         self.being_build = [] #For each: [year its done, thing it is for,  factory or farm(1 for factory, 0 for farm), advanced vs basic (1 for advanced, 0 for basic)]
         self.buildings = [] #Same for each
-        for building in range(5):
-            year_built = random.randrange(-4, -1)
-            thing_for = random.randrange(0, 13)
-            factory_or_farm = random.randrange(0,1)
-            advanced_or_basic = random.randrange(0,1)
+        non_food_weights = START_OTHER_SITE_WEIGHTS[self.income_group]
+        food_weights = START_FOOD_SITE_WEIGHTS[self.income_group]
+        product_weights = START_PRODUCT_WEIGHTS[self.income_group]
 
-            if PRODUCTS.loc[thing_for, "Output of basic farm (amount)"] is not None and factory_or_farm == 0 or PRODUCTS.loc[thing_for, "Output of basic factory (amount)"] is not None and factory_or_farm == 1:
 
-                self.buildings.append([year_built, thing_for, factory_or_farm, advanced_or_basic])
+        sites = ["basic farm", "advanced farm", "basic factory", "advanced factory"]
+        total = PRODUCTS[self.income_group].sum() * self.population * 1_000_000 
+
+        for product in range(14):
+            site_weights = food_weights if product in FOOD else non_food_weights
+            luck = random.uniform(1-LUCK, 1 + LUCK)
+            for site in range(4):
+                if site_weights[site] == 0:
+                    continue
+                value = total * PRODUCTION_LEVEL * luck * product_weights[product] / 100 * site_weights[site] / 100
+
+                build = site
+                if site in (1,3) and value < PRODUCTS.loc[product, f"Output of {sites[site]} (amount)"]:
+                    build = site -1
+
+                n = value / PRODUCTS.loc[product, f"Output of {sites[build]} (amount)"]
+                n = int(n) + (random.random() < n % 1)
+                if n > 0:
+                    self.buildings.append([random.randrange(-4, -1), product, build, n])
+
 
         self.hand_workers = np.zeros(14)
 
         #Variables for country
         self.advanced = random.random()
         self.focus = random.random()
-        self.focus_good = random.randrange(0, PRODUCTS.shape[1])
+        self.focus_good = random.randrange(0, PRODUCTS.shape[0])
 
         self.id = country_ind
 
@@ -98,7 +148,7 @@ class Country:
 
         self.inventory = np.zeros(PRODUCTS.shape[0]) #Positive if we have more than we need of soemthing this year, negative if we have more
 
-        print("Country initalised")
+        #print("Country initalised")
         
 
     def step(self, selling_platform, months_since_start):
@@ -114,14 +164,15 @@ class Country:
          - Opens factories and farms
          - If necessary, changes what countries we track
         """
+        #Things that happen each year
+        #print(f"Months since start = {months_since_start}")
+        if months_since_start % 12 == 0:
+            #print("year ssss")
+            self.year_step()
+
         #Things that happen each week
         self.sell(selling_platform, months_since_start)
         self.buy(selling_platform, months_since_start)
-        #Things that happen each year
-        print(f"Months since start = {months_since_start}")
-        if months_since_start % 12 == 0:
-            print("year ssss")
-            self.year_step()
 
     def sell(self, selling_platform, month):
         """Sellign things we need to other countries
@@ -138,7 +189,12 @@ class Country:
         for prod in what_to_sell:
             self.what_we_are_currently_selling.append(selling_platform.add_to_list(self, prod[0], prod[1], prod[2]))
 
-        print("Selling")
+            before = self.inventory[prod[0]].copy()
+            self.inventory[prod[0]] -= prod[1]
+            after = self.inventory[prod[0]].copy()
+
+        #print("Selling")
+
 
     def choose_sell(self, selling_platform, month):
         """
@@ -167,8 +223,10 @@ class Country:
         what_to_sell = []
         for ind, inv in enumerate(self.inventory):
             if inv > 0:
-                print(f"what to sell {ind}, amount {inv}")
-                what_to_sell.append([ind, inv, inv])
+                price = 1
+                if self.inventory[ind] > 2 * PRODUCTS[self.income_group][ind]:
+                    
+                what_to_sell.append([ind, inv/2, inv])
 
         return what_to_sell
 
@@ -185,9 +243,10 @@ class Country:
         what_to_buy = self.choose_buy(selling_platform, month)
 
 
-        print("Buy")
+        #print("Buy")
         for buy_id in what_to_buy:
-            print("We get here") 
+
+            #print("We get here") 
             sold = selling_platform.buy(buy_id)
 
             if sold: 
@@ -200,12 +259,7 @@ class Country:
                     if inv is np.nan:
                         print(f"for {buy_id} and inv {inv}")
 
-                self.income_year_before -= sold.get_price()
-                if self.income_year_before < 0:
-                    self.savings += self.income_year_before
-                    self.income_year_before = 0
-
-                print(f"We bought {sold}")
+                print(f"We bought {sold.get_amount()} of {sold.get_product()}")
 
     def choose_buy(self, sale_platform, week):
         """Function for deciding what to buy at this timestep.
@@ -226,15 +280,30 @@ class Country:
             to_buy: gives the index in what_is_for_sale of what we want to buy
         """
 
+        # = sale_platform.show_list()
+        #if len(platform_list) > 0:
+        #    print(f"At this point the sale platform is {platform_list}")
+
         to_buy = []
-        print(f"Self.inventory = {self.inventory}")
+        #print(f"Self.inventory = {self.inventory}")
         for ind, inv in enumerate(self.inventory):
-            print(f"Here ind is {ind} and inv is {inv}")
+            #print(f"Here ind is {ind} and inv is {inv}")
             if inv < 0:
-                print("This is here")
-                index_of_to_buy, price_of_to_buy = sale_platform.buy_cheapest(ind)
-                if index_of_to_buy:
-                    to_buy.append(index_of_to_buy)
+                bought = False
+                index_of_to_buy, price_of_to_buy = sale_platform.buy_cheapest(ind, self)
+                if index_of_to_buy is not None:
+                    if self.income_year_before > price_of_to_buy:
+                        bought = True
+                        to_buy.append([ind, index_of_to_buy])
+                        self.income_year_before -= price_of_to_buy
+                    elif self.savings > price_of_to_buy:
+                        bought = True
+                        to_buy.append([ind, index_of_to_buy])
+                        self.savings -= price_of_to_buy
+                #if bought is False: 
+                #    print(f"We did not buy {inv}")
+                    
+                
 
         
         return to_buy
@@ -252,68 +321,67 @@ class Country:
         Decides whether to build something new next year and if so what
 
         """
-        print("Year step")
+        #print("Year step")
         self.check_what_we_use()
         self.check_updates_in_building()
-        created_next_year = self.check_what_we_will_produce()
-        self.check_what_we_need(created_next_year)
+        self.check_what_we_will_produce()
 
+        if self.income_year_before > INCOME_GROUPS[self.income_group][1]:
+            self.check_income_level()
+        self.savings += self.income_year_before
+        self.income_year_before = (self.income_per_person * 0.5) * self.population * 1_000_000
+
+        #self.check_what_we_need(created_next_year)
     def check_what_we_use(self):
-        income_group = self.income_group
-        what_we_used = np.array(PRODUCTS.loc[:, income_group] * self.population)
+        income_group = self.check_income_level()
+        #amount_needed = INCOME_TO_SPENDING[income_group]
+        try:
+            used_per_person = np.array(PRODUCTS.loc[:, income_group])
+        except: 
+            print(f"income_group {income_group}")
+        what_we_used = used_per_person * self.population * 1_000_000
         self.inventory = self.inventory - what_we_used
-
-        for inv in self.inventory:
-            if inv is np.nan:
-                print(f"check what we use:  {what_we_used} and inv {inv}")
-
 
     def check_income_level(self):
         income = self.income_year_before
-        income_per_person = income / self.population
+        income_per_person = income / (self.population * 1_000_000)
+        self.income_per_person = income_per_person
         for key in INCOME_GROUPS:
-            if income_per_person < INCOME_GROUPS[key][1] and income_per_person > INCOME_GROUPS[key][0]:
+            if income_per_person <= INCOME_GROUPS[key][1]:
                 self.income_group = key
                 return key 
+        print(f"Income per person {income_per_person}")
 
 
     def check_what_we_will_produce(self):
         #For each: [year, index of year it began being built, thing it is for,  factory or farm(1 for factory, 0 for farm), advanced vs basic (1 for advanced, 0 for basic)]
         produced = np.zeros(14)
         for buidling in self.buildings:
-            _, product, fact_or_farm, advanced_or_basic = buidling
-            if fact_or_farm == 0: #farm
-                if advanced_or_basic == 0: #basic
-                    produced[product] = PRODUCTS.loc[product, "Output of basic farm (amount)"]
-                else:
-                    produced[product] = PRODUCTS.loc[product, "Output of advanced farm (amount)"]
-            else: #Factory
-                if advanced_or_basic == 0: #Basic
-                    produced[product] = PRODUCTS.loc[product, "Output of basic factory (amount)"]
-                else: 
-                    produced[product] = PRODUCTS.loc[product, "Output of advanced factory (amount)"]
-        return produced
+            _, product, type_of_building, num_buildings = buidling
+            if type_of_building == 0 or type_of_building == [0]:
+                produced[product] += PRODUCTS.loc[product, "Output of basic farm (amount)"] * num_buildings
+            elif type_of_building == 1 or type_of_building == [1]:
+                produced[product] += PRODUCTS.loc[product, "Output of advanced farm (amount)"] * num_buildings
+            elif type_of_building == 2 or type_of_building == [2]:
+                produced[product] += PRODUCTS.loc[product, "Output of basic factory (amount)"] * num_buildings
+            else: 
+                produced[product] += PRODUCTS.loc[product, "Output of advanced factory (amount)"] * num_buildings
+            if np.isnan(produced[product]):
+                ("Is nan")
+        self.inventory += produced
                     
-
-
-
-
     def check_what_we_need(self, created_next_year):
         """Check what we need vs. what we have. 
         Looks what we are going to produce the following year as well as how rich we are going to be in the next year.
         """
         income_group = self.check_income_level()
         amount_needed = INCOME_TO_SPENDING[income_group]
-        print(f"Amount needed is {amount_needed}")
-
-
-
-
+        #print(f"Amount needed is {amount_needed}")
 
         for val in amount_needed:
             if val is np.nan:
                 print("Amount needed")
-        self.inventory += np.array(created_next_year)
+        self.inventory -= np.array(created_next_year)
 
 
     def check_updates_in_building(self):
@@ -323,8 +391,8 @@ class Country:
         Checks whether there are any buildings that finish this year
         """
 
-    def have_sold(self, sold):
-        print(f"sold: {sold}")
+    def have_sold(self, sold, ind):
+        #print(f"sold: {sold}")
         price = sold.get_price()
         self.income_year_before += price
-        self.inventory[sold] -= sold.get_amount()
+        #self.inventory[ind] -= sold.get_amount()
